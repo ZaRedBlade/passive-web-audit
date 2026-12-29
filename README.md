@@ -1,78 +1,107 @@
 # passive-web-audit
 
-A strictly **passive** web security posture checker. Give it a URL or an IP address and it reports where the weaknesses and risks are: missing security headers, TLS and certificate problems, weak cookies, information leaks, and more. It never attacks anything.
+Point it at a site you own and it writes down what the site is telling the internet about
+itself: which security headers are missing, whether HTTPS is enforced, what TLS version it
+will still accept, whether cookies are marked `Secure`/`HttpOnly`, which software versions
+the server is advertising, and what `robots.txt`, `sitemap.xml` and `security.txt` reveal.
+Console output, JSON, and a Markdown report you can hand to a client.
 
-Pure Python standard library. No dependencies. Python 3.9+.
+It does all of that with plain `GET`, `HEAD` and `OPTIONS` requests to the site root and
+three well-known files, plus a TLS handshake. No payloads, no fuzzing, no form posts, no
+logins, no brute force.
+
+Python standard library only, 3.9+, nothing to install but the package itself.
 
 ![Terminal output of a real run](docs/demo.png)
 
-A real scan of the bundled deliberately weak demo server (`examples/demo_server.py`), first lines of the console report.
+That screenshot is a scan of the deliberately weak demo server in `examples/demo_server.py`,
+not of somebody else's site.
 
-> ## Legal note: read before use
-> This tool is passive: it only makes ordinary `GET`, `HEAD` and `OPTIONS` requests to a site's root and a few standard public files, and performs TLS handshakes. It sends no payloads, fuzzing, form submissions, logins or brute force.
-> **Even passive scanning must only be done against sites you own or have explicit written permission to assess.** You are responsible for how you use it. The CLI refuses to run unless you pass `--authorized` to confirm this. The software is provided as is, without warranty (see LICENSE).
+## Before you run it
 
-## Quick start
+Scanning a site you do not own is not a grey area you want to be in. Even a passive scan
+touches someone else's server, so the CLI refuses to start without `--authorized`, which is
+you stating that you own the target or hold written permission to assess it. The software
+comes with no warranty; the LICENSE file says the rest.
+
+## Running it
 
 ```bash
-git clone https://github.com/Adhamsofts/passive-web-audit
+git clone https://github.com/ZaRedBlade/passive-web-audit
 cd passive-web-audit
 python -m passive_audit example.com --authorized --markdown report.md --json report.json
 ```
 
-Or install the `passive-audit` command with `pip install .`.
+`pip install .` gives you a `passive-audit` command with the same arguments.
 
-Input can be `example.com`, `https://example.com/any/path`, `203.0.113.7`, `[2001:db8::1]` or `http://127.0.0.1:8080`. Paths are ignored (only the site root is assessed) and URLs carrying credentials are rejected.
+The target can be a hostname (`example.com`), a URL (`https://example.com/any/path`, the
+path is ignored because only the root is assessed), an IPv4 address, an IPv6 address in
+brackets, or a local address with a port (`http://127.0.0.1:8099`). URLs with embedded
+credentials are rejected rather than silently stripped.
 
-Options: `--json FILE`, `--markdown FILE`, `--timeout`, `--delay` (seconds between requests, default 0.5), `--fail-on {critical,high,medium,low,info}` (exit status 1 if a finding that severe exists, useful in CI).
+Options worth knowing: `--json FILE`, `--markdown FILE`, `--timeout` (default 10s),
+`--delay` (default 0.5s between requests), and `--fail-on critical|high|medium|low|info`,
+which exits with status 1 when a finding that severe exists, so it can gate a CI job.
 
-## What it checks
+## What a run covers
 
-| Area | Checks |
-|---|---|
-| Security headers | HSTS (and strength), Content-Security-Policy (and weak directives), clickjacking protection, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, risky CORS |
-| HTTPS | Is HTTPS available, does HTTP redirect to it, is the redirect permanent |
-| TLS | Negotiated protocol and cipher, certificate trust and hostname match, expiry (critical if expired, warnings at 30 and 14 days), whether TLS 1.0/1.1 handshakes are still accepted |
-| Cookies | `Secure`, `HttpOnly`, `SameSite` on the landing page (cookie values are never printed) |
-| Disclosure | `Server` version, `X-Powered-By`, `X-AspNet-Version`, `X-Generator` and similar banners |
-| Public files | `robots.txt` (sensitive-looking Disallow paths, not visited), `sitemap.xml` (entries counted, not crawled), `/.well-known/security.txt` (Contact, Expires) |
-| Methods | Methods advertised via `OPTIONS` (TRACE, PUT, DELETE...). They are reported, never invoked |
+- **Security headers**: HSTS and whether it is long enough to matter, CSP and weak
+  directives in it, clickjacking protection, `X-Content-Type-Options`, `Referrer-Policy`,
+  `Permissions-Policy`, and CORS that allows more than it should.
+- **HTTPS**: is it there at all, does HTTP redirect to it, and is the redirect permanent.
+- **TLS**: negotiated protocol and cipher, certificate trust, hostname match, days to
+  expiry (critical once expired, warnings at 30 and 14), and whether TLS 1.0/1.1 still
+  complete a handshake.
+- **Cookies** set by the landing page: `Secure`, `HttpOnly`, `SameSite`. Cookie values are
+  never printed or stored.
+- **Disclosure**: `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-Generator` and friends,
+  which tell an attacker which version to look up.
+- **Well-known files**: `robots.txt` (sensitive-looking `Disallow` paths are reported, never
+  visited), `sitemap.xml` (counted, not crawled), `/.well-known/security.txt` (Contact and
+  Expires).
+- **Advertised methods** from `OPTIONS`, so you know if `TRACE` or `PUT` is offered. They
+  are reported, never called.
 
-Severities: `critical`, `high`, `medium`, `low`, `info`, plus `pass` for checks that are fine. Every finding has an ID, evidence and a fix.
+Every finding carries a severity, the evidence that produced it, and what to change. Checks
+that passed are listed too, because "HSTS is present and correct" is also a result.
 
-## Output
+## Why you can believe the "passive" part
 
-- **Console report** for quick reading.
-- **JSON** (`--json`) for automation and dashboards.
-- **Markdown** (`--markdown`) client-ready report: summary, each finding with severity, evidence and how to fix it, passed checks, a methodology section (what was and was not tested), and a table of every request that was made.
+It is enforced in the structure of the code, not promised in a README:
 
-Real examples are in [`examples/output/`](examples/output): a run against a deliberately misconfigured local server (`local-demo.*`) and a run against example.com (`example-com.*`).
+1. `passive_audit/client.py` is the only module that speaks HTTP and `tls.py` the only one
+   that opens a socket. A test walks the AST of every other module and fails if any of them
+   imports a network library.
+2. The client knows three methods, `GET`, `HEAD` and `OPTIONS`. Anything else raises
+   `PassivityViolation`, and the request function has no body parameter at all, so a POST
+   payload cannot be expressed.
+3. The first request of a fetch must be `/`, `robots.txt`, `sitemap.xml` or
+   `security.txt`, with no query string. Anything else raises before a socket opens.
+   Redirects are followed by hand, GET only, same hostname, five hops maximum.
+4. Thirty requests per scan, hard cap, with a delay between them.
+5. Every request that was made appears in the report, and an integration test runs a local
+   server and asserts that nothing else ever arrived.
 
-## How passivity is enforced
+## What it cannot tell you
 
-Passivity is a property of the code structure, not a promise:
+A passive scan sees configuration, not application logic. It will not find injection,
+broken access control, or a logic bug, and a clean report is not a clean bill of health.
+Those need an authorised, active test. The report says this in its methodology section so
+nobody forwards it as a security clearance.
 
-1. `passive_audit/client.py` is the only module that speaks HTTP, and `tls.py` the only one that opens sockets. A test parses every module's imports (AST) and fails if any other file imports a network library.
-2. The client only knows `GET`, `HEAD`, `OPTIONS`. Any other method raises `PassivityViolation`. The request function has no body parameter, so a POST payload cannot be expressed.
-3. The first request of every fetch must be `/` or one of three well-known files (`robots.txt`, `sitemap.xml`, `security.txt`), with no query string. Anything else raises `PassivityViolation` before a socket is opened. Redirects are followed manually, GET only, within the same hostname, at most 5 hops.
-4. Hard cap of 30 requests per scan and a delay between requests.
-5. Every request is logged and printed in the report. An integration test runs a local server and asserts that only those methods and paths ever arrived.
+If you scan a bare IP address, the certificate hostname and the virtual host may not match
+the domain you meant. Prefer the hostname.
 
-## Architecture
+## Try it without touching anyone's site
 
+```bash
+python examples/demo_server.py 8099 &
+python -m passive_audit http://127.0.0.1:8099 --authorized --markdown demo.md
 ```
-passive_audit/
-  target.py    parse and validate URL / host / IP
-  client.py    the single passive HTTP choke point
-  tls.py       TLS handshake inspection
-  checks.py    pure functions: responses in, findings out (no network)
-  scanner.py   orchestration
-  report.py    console, JSON, Markdown
-  cli.py       command line
-examples/demo_server.py   deliberately weak local server for demos and tests
-```
 
-Because `checks.py` is pure, each rule is unit tested without a network.
+The demo server is intentionally misconfigured, so the report has something to say. Two
+saved runs are in `examples/output/`: one against that demo (`local-demo.*`) and one against
+example.com (`example-com.*`).
 
 ## Tests
 
@@ -80,19 +109,9 @@ Because `checks.py` is pure, each rule is unit tested without a network.
 python -m unittest discover -v
 ```
 
-37 tests cover input validation, every check, the passivity guarantees, and end-to-end scans against a local HTTP server and a local TLS server with a self-signed certificate (the TLS test needs `openssl` and is skipped without it).
+40 tests: target parsing, every check as a pure function with recorded responses, the
+passivity guarantees above, and end-to-end scans against a local HTTP server and a local
+TLS server with a self-signed certificate. The TLS test needs `openssl` and skips itself
+without it. CI runs the suite on every push.
 
-## Demo without touching anyone else's site
-
-```bash
-python examples/demo_server.py 8099 &
-python -m passive_audit http://127.0.0.1:8099 --authorized --markdown demo.md
-```
-
-## Limits
-
-A passive scan sees configuration, not application logic. It cannot find injection flaws, broken access control or logic bugs, and a clean report is not proof of security. Those need an authorised, active penetration test. Reports state this explicitly. If you scan an IP address, certificate hostname checks and virtual-host content may not match the real domain; prefer the hostname.
-
-## License
-
-MIT
+MIT licensed.
